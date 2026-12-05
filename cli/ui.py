@@ -1,6 +1,4 @@
-"""BOREAS."""
-
-from rich.columns import Columns
+"""cli/ui.py — rich-based terminal presentation for the harness."""
 from rich.console import Console
 from rich.panel import Panel
 from rich.status import Status
@@ -77,38 +75,54 @@ def render_splash(
 
     console.print()
 
-    left = Text()
+    # --- Width-proof layout ---
     emblem_lines = EMBLEM.splitlines()
-    for index, line in enumerate(emblem_lines):
-        color = BANNER_GRADIENT[index % len(BANNER_GRADIENT)]
-        left.append(line + "\n", style=color)
-    left.append("\n", style=ACCENT)
-    left.append(f"{model}  •  local runtime\n", style=f"bold {ACCENT}")
-    left.append(f"{working_dir}\n", style=DIM)
-    left.append(f"Session: {session_id}\n", style=DIM)
-
-    right = Text(no_wrap=False)
     banner_lines = BANNER.splitlines()
+    # rich.Columns silently stacks the blocks when the terminal is a few
+    # columns too narrow, which made the splash layout flip-flop with window
+    # size. Composing a single Text with a PINNED emblem column width keeps
+    # the layout identical at any terminal width (clips instead of reflowing).
+    left_rows: list[Text] = []
+    for index, line in enumerate(emblem_lines):
+        left_rows.append(Text(line, style=BANNER_GRADIENT[index % len(BANNER_GRADIENT)]))
+    # left_rows.append(Text("", style=ACCENT))
+    # left_rows.append(Text(f"{model}  •  local runtime", style=f"bold {ACCENT}"))
+    # left_rows.append(Text(working_dir, style=DIM))
+    # left_rows.append(Text(f"Session: {session_id}", style=DIM))
+
+    right_rows: list[Text] = []
     for index, line in enumerate(banner_lines):
-        color = BANNER_GRADIENT[index % len(BANNER_GRADIENT)]
-        right.append(line, style=f"bold {color}")
-        if index < len(banner_lines) - 1:
-            right.append("\n")
-    right.append(f"\n\n{APP_NAME} {APP_VERSION}\n", style=f"bold {ACCENT}")
-    right.append("\nAvailable Tool Groups\n", style=f"bold {ACCENT}")
+        right_rows.append(Text(line, style=f"bold {BANNER_GRADIENT[index % len(BANNER_GRADIENT)]}"))
+    right_rows.append(Text())
+    right_rows.append(Text())
+    right_rows.append(Text(f"{APP_NAME} {APP_VERSION}", style=f"bold {ACCENT}"))
+    right_rows.append(Text())
+    right_rows.append(Text("Available Tool Groups", style=f"bold {ACCENT}"))
     for row in _group_rows(tool_groups):
-        right.append_text(Text.from_markup(row + "\n"))
-    right.append("\nAvailable Skills\n", style=f"bold {ACCENT}")
+        right_rows.append(Text.from_markup(row))
+    right_rows.append(Text())
+    right_rows.append(Text("Available Skills", style=f"bold {ACCENT}"))
     for row in _group_rows(skills):
-        right.append_text(Text.from_markup(row + "\n"))
-    right.append(
-        f"\n{tool_count} tools  •  {skill_count} skills  •  /help for commands",
-        style=DIM,
+        right_rows.append(Text.from_markup(row))
+    right_rows.append(
+        Text(
+            f"\n{tool_count} tools  •  {skill_count} skills  •  /help for commands",
+            style=DIM,
+        )
     )
 
+    emblem_width = max(len(row.plain) for row in left_rows) + 3
+    combined = Text(no_wrap=True)
+    for index in range(max(len(left_rows), len(right_rows))):
+        left_row = left_rows[index] if index < len(left_rows) else Text()
+        right_row = right_rows[index] if index < len(right_rows) else Text()
+        combined.append_text(left_row)
+        combined.append(" " * max(emblem_width - len(left_row.plain), 0))
+        combined.append_text(right_row)
+        combined.append("\n")
+
     title = f"{APP_NAME} {APP_VERSION}  •  experimental harness  •  local runtime"
-    columns = Columns([left, right], equal=False, expand=True)
-    console.print(Panel(columns, title=title, border_style=ACCENT, padding=(1, 2)))
+    console.print(Panel(combined, title=title, border_style=ACCENT, padding=(1, 2)))
 
 
 def show_welcome(console: Console) -> None:

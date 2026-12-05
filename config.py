@@ -11,7 +11,17 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # --- Model / provider ---
-MODEL = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
+# Provider: "groq" (native SDK) or any OpenAI-compatible endpoint via "openrouter".
+# PROVIDER_BASE_URL/PROVIDER_API_KEY override the per-provider defaults for
+# any OpenAI-compatible transport (OpenRouter, OpenCode inference, vLLM, ...).
+PROVIDER = os.getenv("BOREAS_PROVIDER", "groq")
+PROVIDER_BASE_URL = os.getenv("PROVIDER_BASE_URL", "")
+PROVIDER_API_KEY = os.getenv("PROVIDER_API_KEY", "")
+PROVIDER_DEFAULT_URLS = {
+    "groq": "https://api.groq.com/openai/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+}
+MODEL = os.getenv("BOREAS_MODEL", os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b"))
 _COMPLETION_TOKENS = os.getenv("MAX_COMPLETION_TOKENS")
 MAX_COMPLETION_TOKENS = int(_COMPLETION_TOKENS) if _COMPLETION_TOKENS else None
 DEBUG_TOKEN_USAGE = True

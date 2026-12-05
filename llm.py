@@ -1,15 +1,72 @@
-"""Groq SDK setup and single-request model communication."""
+"""Provider layer: single-request model communication via OpenAI-compatible APIs."""
 
 import json
+import os
 import time
 
 from groq import Groq
-from config import DEBUG_TOKEN_USAGE, MAX_COMPLETION_TOKENS, MODEL
+from openai import OpenAI
+
+from config import (
+    DEBUG_TOKEN_USAGE,
+    MAX_COMPLETION_TOKENS,
+    MODEL,
+    PROVIDER,
+    PROVIDER_API_KEY,
+    PROVIDER_BASE_URL,
+    PROVIDER_DEFAULT_URLS,
+)
 
 
-def create_client() -> Groq:
-    """Create the native Groq SDK client."""
-    return Groq()
+def create_client():
+    """Create the client for the configured provider.
+
+    - groq: native Groq SDK (reads GROQ_API_KEY from the environment).
+    - openrouter / any OpenAI-compatible transport: OpenAI SDK pointed at the
+      provider base URL with PROVIDER_API_KEY (or the provider's own env var).
+    """
+    if PROVIDER == "groq":
+        return Groq()
+
+    base_url = PROVIDER_BASE_URL or PROVIDER_DEFAULT_URLS.get(PROVIDER)
+    if not base_url:
+        raise ValueError(f"Unknown provider '{PROVIDER}' and no PROVIDER_BASE_URL set")
+
+    api_key = (
+        PROVIDER_API_KEY
+        or os.getenv("OPENROUTER_API_KEY", "")
+        or os.getenv("PROVIDER_KEY", "")
+    )
+    if not api_key:
+        raise ValueError(
+            f"Provider '{PROVIDER}' needs PROVIDER_API_KEY (or OPENROUTER_API_KEY) in the environment"
+        )
+
+    headers = {}
+    if PROVIDER == "openrouter":
+        # OpenRouter attribution headers (optional but recommended by them).
+        headers = {"X-Title": "Boreas"}
+
+    return OpenAI(base_url=base_url, api_key=api_key, default_headers=headers)
+
+
+def _sanitize_messages(messages):
+    """Strip provider-specific fields from message dicts before sending.
+
+    Assistant messages dumped from one provider's response (e.g. OpenRouter's
+    'reasoning_details') must not be replayed to another provider's API —
+    Groq rejects unknown assistant fields with a 400. Keeping only the
+    universal OpenAI dialect fields makes sessions transport-portable:
+    the same checkpointed history can be sent through any provider.
+    """
+    allowed = {"role", "content", "tool_calls", "tool_call_id", "name"}
+    sanitized = []
+    for message in messages:
+        if isinstance(message, dict):
+            sanitized.append({k: v for k, v in message.items() if k in allowed})
+        else:
+            sanitized.append(message)
+    return sanitized
 
 
 def call_llm(messages, client, tools, tool_choice="auto"):
@@ -32,7 +89,7 @@ def call_llm(messages, client, tools, tool_choice="auto"):
     try:
         request_kwargs = {
             "model": MODEL,
-            "messages": messages,
+            "messages": _sanitize_messages(messages),
             "tools": tools,
             "tool_choice": tool_choice,
         }
@@ -42,7 +99,7 @@ def call_llm(messages, client, tools, tool_choice="auto"):
     except Exception as error:
         if DEBUG_TOKEN_USAGE:
             print(
-                f"[token-debug] Groq request failed after "
+                f"[token-debug] {PROVIDER} request failed after "
                 f"{time.perf_counter() - started:.2f}s: "
                 f"{type(error).__name__}: {error}"
             )
