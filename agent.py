@@ -1,13 +1,15 @@
 """LangGraph agent loop with persistence, checkpointer, and compaction."""
 
 import json
+import sys
 import time
 import uuid
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from llm import DEBUG_TOKEN_USAGE, MODEL, call_llm, create_client
+from llm import DEBUG_TOKEN_USAGE, call_llm, create_client, list_models
+from runtime import get_settings, resolve_model_choice
 from observability import (
     TurnRecorder,
     current_turn,
@@ -317,7 +319,7 @@ def run_turn(
         (m.get("content", "") for m in reversed(messages) if m.get("role") == "user"),
         "",
     )
-    turn_id = recorder.start_turn(user_text, MODEL)
+    turn_id = recorder.start_turn(user_text, get_settings().model)
     token = current_turn.set((recorder, turn_id))
 
     try:
@@ -339,7 +341,7 @@ def run_turn(
         )
     except Exception as error:
         recorder.log_error(f"{type(error).__name__}: {error}")
-        recorder.end_turn(turn_id, "", turn_metadata({}, MODEL))
+        recorder.end_turn(turn_id, "", turn_metadata({}, get_settings().model))
         raise
     finally:
         current_turn.reset(token)
@@ -360,7 +362,7 @@ def run_turn(
     if answer:
         add_message(session_id, "assistant", answer)
 
-    recorder.end_turn(turn_id, answer, turn_metadata(result, MODEL))
+    recorder.end_turn(turn_id, answer, turn_metadata(result, get_settings().model))
     return answer
 
 
@@ -368,6 +370,7 @@ def main() -> None:
     """Start the orchestrator agent with session management."""
     from rich.console import Console
 
+    from cli.model_picker import select_model
     from cli.prompt import create_session
     from cli.ui import (
         APP_VERSION,
@@ -393,12 +396,13 @@ def main() -> None:
     except Exception:
         splash_skills = PLACEHOLDER_SKILLS
 
-    render_splash(console, TOOL_GROUPS, splash_skills, model=MODEL, session_id=session_id)
+    render_splash(console, TOOL_GROUPS, splash_skills, model=get_settings().model, session_id=session_id)
     show_welcome(console)
     show_session_header(console, session_id)
-    console.print(f"[dim]Model: {MODEL}  •  {APP_VERSION}  •  /help for commands[/]\n")
+    console.print(f"[dim]Model: {get_settings().model}  •  {APP_VERSION}  •  /help for commands[/]\n")
 
     client = None
+    available_models: list[str] = []
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     prompt_session = create_session()
 
@@ -423,8 +427,68 @@ def main() -> None:
             console.print(f"[dim]tools:[/] {', '.join(sorted(TOOLS))}")
             continue
 
+        if user_input == "/provider":
+            settings = get_settings()
+            console.print(
+                f"[dim]provider:[/] {settings.provider}  "
+                f"[dim]({settings.base_url_or_default})[/]"
+            )
+            continue
+
+        if user_input.startswith("/provider "):
+            name = user_input[len("/provider "):].strip()
+            try:
+                get_settings().set_provider(name)
+            except ValueError as error:
+                console.print(f"[red]{error}[/]")
+                continue
+            client = None  # recreate the client on the next turn
+            available_models = []  # the old provider's list no longer applies
+            console.print(
+                f"[green]Provider:[/] {get_settings().provider}  "
+                f"[dim]({get_settings().base_url_or_default})[/]"
+            )
+            continue
+
+        if user_input == "/models":
+            if client is None:
+                client = create_client()
+            try:
+                available_models = list_models(client)
+            except Exception as error:
+                console.print(f"[red]Could not list models:[/] {error}")
+                continue
+            if not available_models:
+                console.print("[dim]The provider reported no models.[/]")
+                continue
+            if not sys.stdin.isatty():
+                # Non-interactive terminal: keep the numbered fallback.
+                current = get_settings().model
+                console.print(f"[bold]Models ({get_settings().provider}):[/]")
+                for index, model_id in enumerate(available_models, start=1):
+                    marker = " ← current" if model_id == current else ""
+                    console.print(f"  {index:>3}. {model_id}{marker}")
+                console.print("[dim]Pick one with /model <number>[/]")
+                continue
+            chosen = select_model(available_models, get_settings().model)
+            if chosen:
+                get_settings().set_model(chosen)
+                console.print(f"[green]Model:[/] {chosen}")
+            continue
+
         if user_input == "/model":
-            console.print(f"[dim]model:[/] {MODEL}")
+            console.print(f"[dim]model:[/] {get_settings().model}")
+            continue
+
+        if user_input.startswith("/model "):
+            choice = user_input[len("/model "):].strip()
+            try:
+                name = resolve_model_choice(choice, available_models)
+                get_settings().set_model(name)
+            except ValueError as error:
+                console.print(f"[red]{error}[/]")
+                continue
+            console.print(f"[green]Model:[/] {get_settings().model}")
             continue
 
         if user_input == "/browser" or user_input.startswith("/browser "):

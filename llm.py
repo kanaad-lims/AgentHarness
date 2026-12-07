@@ -7,47 +7,64 @@ import time
 from groq import Groq
 from openai import OpenAI
 
-from config import (
-    DEBUG_TOKEN_USAGE,
-    MAX_COMPLETION_TOKENS,
-    MODEL,
-    PROVIDER,
-    PROVIDER_API_KEY,
-    PROVIDER_BASE_URL,
-    PROVIDER_DEFAULT_URLS,
-)
+from config import DEBUG_TOKEN_USAGE, MAX_COMPLETION_TOKENS, PROVIDER_DEFAULT_URLS
+from runtime import get_settings
 
 
 def create_client():
-    """Create the client for the configured provider.
+    """Create the client for the currently selected provider.
 
     - groq: native Groq SDK (reads GROQ_API_KEY from the environment).
     - openrouter / any OpenAI-compatible transport: OpenAI SDK pointed at the
-      provider base URL with PROVIDER_API_KEY (or the provider's own env var).
+      provider base URL with the configured API key.
+
+    Reads runtime settings on each call, so a /provider switch takes effect
+    the next time a client is created.
     """
-    if PROVIDER == "groq":
+    settings = get_settings()
+    provider = settings.provider
+
+    if provider == "groq":
         return Groq()
 
-    base_url = PROVIDER_BASE_URL or PROVIDER_DEFAULT_URLS.get(PROVIDER)
+    base_url = settings.base_url or PROVIDER_DEFAULT_URLS.get(provider)
     if not base_url:
-        raise ValueError(f"Unknown provider '{PROVIDER}' and no PROVIDER_BASE_URL set")
+        raise ValueError(f"Unknown provider '{provider}' and no PROVIDER_BASE_URL set")
 
     api_key = (
-        PROVIDER_API_KEY
+        settings.api_key
         or os.getenv("OPENROUTER_API_KEY", "")
         or os.getenv("PROVIDER_KEY", "")
     )
     if not api_key:
         raise ValueError(
-            f"Provider '{PROVIDER}' needs PROVIDER_API_KEY (or OPENROUTER_API_KEY) in the environment"
+            f"Provider '{provider}' needs PROVIDER_API_KEY (or OPENROUTER_API_KEY) in the environment"
         )
 
     headers = {}
-    if PROVIDER == "openrouter":
+    if provider == "openrouter":
         # OpenRouter attribution headers (optional but recommended by them).
         headers = {"X-Title": "Boreas"}
 
     return OpenAI(base_url=base_url, api_key=api_key, default_headers=headers)
+
+
+def list_models(client) -> list[str]:
+    """Return the model ids the current provider exposes, sorted.
+
+    Works for both SDKs: Groq and OpenAI-compatible clients expose
+    ``client.models.list()`` returning objects with an ``id``.
+    """
+    response = client.models.list()
+    items = getattr(response, "data", response)
+    ids: list[str] = []
+    for item in items:
+        model_id = getattr(item, "id", None)
+        if model_id is None and isinstance(item, dict):
+            model_id = item.get("id")
+        if model_id:
+            ids.append(model_id)
+    return sorted(ids)
 
 
 def _sanitize_messages(messages):
@@ -74,11 +91,13 @@ def call_llm(messages, client, tools, tool_choice="auto"):
 
     Conversation state, tool dispatch, and follow-up calls belong to agent.py.
     """
+    settings = get_settings()
     if DEBUG_TOKEN_USAGE:
         serialized_messages = json.dumps(messages, ensure_ascii=False, default=str)
         serialized_tools = json.dumps(tools, ensure_ascii=False, default=str)
         print(
-            f"[token-debug] request: {len(messages)} messages, "
+            f"[token-debug] {settings.provider}/{settings.model} request: "
+            f"{len(messages)} messages, "
             f"{len(serialized_messages):,} message chars "
             f"(~{(len(serialized_messages) + 3) // 4:,} tokens), "
             f"{len(serialized_tools):,} tool-schema chars "
@@ -88,7 +107,7 @@ def call_llm(messages, client, tools, tool_choice="auto"):
     started = time.perf_counter()
     try:
         request_kwargs = {
-            "model": MODEL,
+            "model": settings.model,
             "messages": _sanitize_messages(messages),
             "tools": tools,
             "tool_choice": tool_choice,
@@ -99,7 +118,7 @@ def call_llm(messages, client, tools, tool_choice="auto"):
     except Exception as error:
         if DEBUG_TOKEN_USAGE:
             print(
-                f"[token-debug] {PROVIDER} request failed after "
+                f"[token-debug] {settings.provider} request failed after "
                 f"{time.perf_counter() - started:.2f}s: "
                 f"{type(error).__name__}: {error}"
             )
@@ -115,6 +134,7 @@ def call_llm(messages, client, tools, tool_choice="auto"):
             prompt_details = getattr(usage, "prompt_tokens_details", None)
             print(
                 "[token-debug] actual usage: "
+                f"served={getattr(response, 'model', 'n/a')}, "
                 f"prompt={getattr(usage, 'prompt_tokens', 'n/a')}, "
                 f"completion={getattr(usage, 'completion_tokens', 'n/a')}, "
                 f"reasoning={getattr(completion_details, 'reasoning_tokens', 'n/a')}, "

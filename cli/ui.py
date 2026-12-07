@@ -161,6 +161,10 @@ HELP_TEXT = """[bold]Commands[/]
   /browser <cmd>     Run a browser command directly (open <url> | search <query>)
   /tools             List registered tools
   /model             Show current model
+  /model <id|number> Switch model (id, or a number from /models)
+  /models            List models available from the current provider
+  /provider          Show current provider
+  /provider <name>   Switch provider (groq | openrouter)
   /bye, /exit, /quit  Leave
   /session list      Lists the present sessions; shows current active session
   /session new       Start a new session

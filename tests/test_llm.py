@@ -2,6 +2,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import llm
+import runtime
 
 
 def test_call_llm_uses_native_groq_sdk_and_returns_assistant_message(monkeypatch):
@@ -20,6 +21,7 @@ def test_call_llm_uses_native_groq_sdk_and_returns_assistant_message(monkeypatch
         chat=SimpleNamespace(completions=FakeCompletions())
     )
     monkeypatch.setattr(llm, "DEBUG_TOKEN_USAGE", False)
+    monkeypatch.setattr(runtime.get_settings(), "model", "test-model")
 
     result = llm.call_llm(
         [{"role": "user", "content": "Hi"}],
@@ -28,7 +30,7 @@ def test_call_llm_uses_native_groq_sdk_and_returns_assistant_message(monkeypatch
     )
 
     assert result is response_message
-    assert requests[0]["model"] == llm.MODEL
+    assert requests[0]["model"] == "test-model"
     assert requests[0]["tools"] == [{"type": "function", "function": {"name": "example"}}]
     assert requests[0]["tool_choice"] == "auto"
     if llm.MAX_COMPLETION_TOKENS is None:
@@ -56,7 +58,7 @@ def test_call_llm_strips_provider_specific_fields(monkeypatch):
 
     client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
     monkeypatch.setattr(llm, "DEBUG_TOKEN_USAGE", False)
-    monkeypatch.setattr(llm, "MODEL", "any-model")
+    monkeypatch.setattr(runtime.get_settings(), "model", "any-model")
 
     openrouter_history = [
         {"role": "system", "content": "sys"},
@@ -96,7 +98,7 @@ def test_call_llm_preserves_tool_call_fields(monkeypatch):
 
     client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
     monkeypatch.setattr(llm, "DEBUG_TOKEN_USAGE", False)
-    monkeypatch.setattr(llm, "MODEL", "any-model")
+    monkeypatch.setattr(runtime.get_settings(), "model", "any-model")
 
     history = [
         {
@@ -117,8 +119,25 @@ def test_call_llm_preserves_tool_call_fields(monkeypatch):
     assert sent[1] == {"role": "tool", "tool_call_id": "call-1", "name": "arxiv_search", "content": "results"}
 
 
+def test_list_models_returns_sorted_ids():
+    """Both SDKs expose client.models.list(); extract ids (objects or dicts)."""
+    class FakeModels:
+        def list(self):
+            return SimpleNamespace(
+                data=[
+                    SimpleNamespace(id="z-model"),
+                    SimpleNamespace(id="a-model"),
+                    {"id": "m-model"},
+                ]
+            )
+
+    client = SimpleNamespace(models=FakeModels())
+
+    assert llm.list_models(client) == ["a-model", "m-model", "z-model"]
+
+
 def test_create_client_uses_groq_sdk(monkeypatch):
-    monkeypatch.setattr(llm, "PROVIDER", "groq")
+    monkeypatch.setattr(runtime.get_settings(), "provider", "groq")
     created = object()
     monkeypatch.setattr(llm, "Groq", lambda: created)
 
@@ -139,9 +158,10 @@ def test_create_client_uses_openai_sdk_for_openrouter(monkeypatch):
         def __eq__(self, other):
             return isinstance(other, FakeOpenAI)
 
-    monkeypatch.setattr(llm, "PROVIDER", "openrouter")
-    monkeypatch.setattr(llm, "PROVIDER_BASE_URL", "")
-    monkeypatch.setattr(llm, "PROVIDER_API_KEY", "test-key")
+    settings = runtime.get_settings()
+    monkeypatch.setattr(settings, "provider", "openrouter")
+    monkeypatch.setattr(settings, "base_url", "")
+    monkeypatch.setattr(settings, "api_key", "test-key")
     monkeypatch.setattr(llm, "OpenAI", FakeOpenAI)
 
     client = llm.create_client()
@@ -149,12 +169,66 @@ def test_create_client_uses_openai_sdk_for_openrouter(monkeypatch):
 
 
 def test_create_client_rejects_provider_without_key(monkeypatch):
-    monkeypatch.setattr(llm, "PROVIDER", "openrouter")
-    monkeypatch.setattr(llm, "PROVIDER_BASE_URL", "")
-    monkeypatch.setattr(llm, "PROVIDER_API_KEY", "")
+    settings = runtime.get_settings()
+    monkeypatch.setattr(settings, "provider", "openrouter")
+    monkeypatch.setattr(settings, "base_url", "")
+    monkeypatch.setattr(settings, "api_key", "")
     monkeypatch.setattr(llm, "os", type("os_shim", (), {"getenv": staticmethod(lambda *_a, **_k: "")}))
 
     import pytest
 
     with pytest.raises(ValueError):
         llm.create_client()
+
+
+def test_runtime_provider_switch_recreates_client(monkeypatch):
+    """Switching provider at runtime must change which SDK/client is built,
+    without editing source or restarting the process."""
+    settings = runtime.get_settings()
+    monkeypatch.setattr(settings, "api_key", "test-key")
+    monkeypatch.setattr(llm, "Groq", lambda: "groq-client")
+    monkeypatch.setattr(llm, "OpenAI", lambda **kwargs: f"openai-client:{kwargs['base_url']}")
+
+    settings.set_provider("groq")
+    assert llm.create_client() == "groq-client"
+
+    settings.set_provider("openrouter")
+    assert llm.create_client() == "openai-client:https://openrouter.ai/api/v1"
+
+    settings.set_provider("groq")
+    assert llm.create_client() == "groq-client"
+
+
+def test_runtime_model_switch_changes_request_model(monkeypatch):
+    """A /model change must affect the next request without a restart."""
+    captured = {}
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=[]))],
+                usage=None,
+            )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
+    monkeypatch.setattr(llm, "DEBUG_TOKEN_USAGE", False)
+    settings = runtime.get_settings()
+    monkeypatch.setattr(settings, "model", "first-model")
+
+    llm.call_llm([{"role": "user", "content": "Hi"}], client, tools=None)
+    assert captured["model"] == "first-model"
+
+    settings.set_model("second-model")
+    llm.call_llm([{"role": "user", "content": "Hi"}], client, tools=None)
+    assert captured["model"] == "second-model"
+
+
+def test_set_provider_rejects_unknown_and_set_model_rejects_empty():
+    settings = runtime.get_settings()
+    import pytest
+
+    with pytest.raises(ValueError):
+        settings.set_provider("nope")
+    with pytest.raises(ValueError):
+        settings.set_model("   ")

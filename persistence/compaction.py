@@ -5,7 +5,6 @@ import json
 from typing import Any
 
 from llm import create_client, call_llm
-from config import MODEL
 
 # ─── Configuration ──────────────────────────────────────────────────────
 TOKEN_BUDGET = 8000          # Primary trigger: estimated tokens in messages
