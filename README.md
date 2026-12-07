@@ -31,12 +31,12 @@
 
 The architecture is intentionally minimal and transparent:
 - **LangGraph** drives the tool-calling loop — no hidden orchestration.
-- **Groq** provides fast inference (current default: `qwen/qwen3.8-27b`), with the provider layer isolated so swapping models is straightforward.
+- **Groq by default**, with OpenRouter (or any OpenAI-compatible endpoint) selectable. The provider layer is isolated in `llm.py`, and provider/model can be switched at runtime from the REPL.
 - **Per-turn policies** enforce budgets, retries, and deduplication — so one runaway call can't eat your context or quota.
 - **Compact presenters** trim tool output to signal, not noise — the model sees what matters.
 - **Rich + prompt_toolkit** terminal UI — approvals, history, and tool traces stay readable.
 
-> **Provider note:** Groq is the current default because of its speed and open-model access. Support for additional providers (OpenAI, Anthropic, local models via Ollama/vLLM, etc.) is planned — the `llm.py` abstraction makes this a configuration change, not a rewrite.
+> **Provider note:** Groq is the default (native SDK), and OpenRouter is supported through the OpenAI-compatible client. Any OpenAI-compatible endpoint works by setting `PROVIDER_BASE_URL` (vLLM, Ollama, OpenCode inference, ...). Switch provider and model inside the REPL with `/provider` and `/models` / `/model` — no restart and no source edits needed.
 
 ---
 
@@ -128,7 +128,10 @@ playwright install   # only if you want /browser
 cp .env.example .env   # or create your own
 # Edit .env and add:
 # GROQ_API_KEY=your_key_here
-# GROQ_MODEL=qwen/qwen3.8-27b   # optional
+# BOREAS_PROVIDER=groq              # or openrouter
+# BOREAS_MODEL=qwen/qwen3.8-27b     # falls back to GROQ_MODEL
+# OPENROUTER_API_KEY=your_key_here  # only needed for openrouter
+# PROVIDER_BASE_URL=               # optional: any OpenAI-compatible endpoint
 
 # 5. Run
 python agent.py
@@ -138,7 +141,10 @@ python agent.py
 - Type naturally — the agent decides when to use tools.
 - `/help` — show commands
 - `/tools` — list available tools with schemas
-- `/model` — show current model
+- `/model` — show the current model; `/model <id|number>` switches it
+- `/models` — list the provider's models in an arrow-key picker (↑/↓ + Enter)
+- `/provider` — show the current provider; `/provider <name>` switches it (`groq` | `openrouter`)
+- `/session new` / `/session list` / `/session switch <id>` — manage sessions
 - `/browser open <url>` — open a page directly (Playwright)
 - `/bye` — exit
 
@@ -169,7 +175,8 @@ Output includes pass rates + distributions (p50/p95 tokens, latencies, verdict c
 ```
 .
 ├── agent.py              # LangGraph loop, dispatch, chat entry point
-├── llm.py                # Groq client + single-request wrapper
+├── llm.py                # Provider layer: Groq / OpenAI-compatible client + request wrapper
+├── runtime.py            # Live provider/model selection (/provider, /models, /model)
 ├── config.py             # All settings & defaults (env-overridable)
 ├── requirements.txt
 ├── .env                  # Your keys (gitignored)
@@ -194,7 +201,8 @@ Output includes pass rates + distributions (p50/p95 tokens, latencies, verdict c
 │   └── __init__.py
 ├── cli/
 │   ├── ui.py             # Rich console + approval cards
-│   ├── prompt.py         # prompt_toolkit session
+│   ├── prompt.py         # prompt_toolkit session (+ session-id completion)
+│   ├── model_picker.py   # Arrow-key model picker for /models
 │   └── art.py            # ASCII banner
 ├── skills/
 │   ├── loader.py         # Discovery, matching, injection
@@ -221,7 +229,7 @@ Output includes pass rates + distributions (p50/p95 tokens, latencies, verdict c
 | Phase | Focus | Status |
 |-------|-------|--------|
 | **1. Tool-use tightening** | Remove global cap, per-tool limits, skill auto-loading, plan-first prompt |  Global cap removed; per-tool limits & retries active |
-| **2. `/` command tools** | First-class slash commands for common workflows |  Planned |
+| **2. `/` command tools** | First-class slash commands for common workflows | `/provider`, `/models`, `/model`, `/session` commands active |
 | **3. Sandbox & permissions** | Filesystem/network/process isolation, explicit allow-lists |  Planned |
 | **4. Context compaction** | Summarize, prune, re-rank history & tool output |  Planned |
 | **5. Memory** | Short-term (session) + long-term (cross-session) persistence |  Planned |
