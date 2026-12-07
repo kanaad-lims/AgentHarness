@@ -8,9 +8,12 @@
   <a href="https://github.com/kanaad-lims/AgentHarness">
     <img src="https://img.shields.io/badge/GitHub-AgentHarness-181717?style=flat-square&logo=github&logoColor=white" alt="GitHub Repository" />
   </a>
+  <a href="https://boreas-landing.vercel.app/">
+  <img src="https://img.shields.io/badge/Website-Boreas%20Agent-orange?style=flat-square&logo=googlechrome&logoColor=white" alt="Website" />
+</a>
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
   <img src="https://img.shields.io/badge/LangGraph-1C3C3C?style=flat-square&logo=langchain&logoColor=white" alt="LangGraph" />
-  <img src="https://img.shields.io/badge/Groq-FF6B35?style=flat-square&logo=groq&logoColor=white" alt="Groq SDK" />
+  <!-- <img src="https://img.shields.io/badge/Groq-FF6B35?style=flat-square&logo=groq&logoColor=white" alt="Groq SDK" /> -->
   <img src="https://img.shields.io/badge/Rich-Textual-000000?style=flat-square&logo=textual&logoColor=white" alt="Rich Terminal UI" />
   <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License" />
   <img src="https://img.shields.io/badge/Version-0.1.0-blue?style=flat-square" alt="Version 0.1.0" />
@@ -25,7 +28,7 @@
 
 ---
 
-## What is this?
+## What is Boreas-Agent?
 
 **BOREAS-AGENT** is an experimental coding agent harness — not a polished product, but a working foundation for exploring how LLMs can use tools reliably. It started as a curiosity project: *what does it take to make a model actually execute tasks, not just talk about them?*
 
