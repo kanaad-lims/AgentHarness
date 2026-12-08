@@ -1,3 +1,5 @@
+import datetime
+import re
 from types import SimpleNamespace
 
 import agent
@@ -151,6 +153,42 @@ def test_failed_tool_call_may_retry_identical_arguments(monkeypatch):
     assert calls == ["pwd", "pwd"]
     tool_results = [message["content"] for message in messages if message.get("role") == "tool"]
     assert all(result == "Error: boom" for result in tool_results)
+
+
+def test_date_context_is_sent_per_request_but_not_persisted(monkeypatch):
+    """The runtime date is injected at the tail of every request (after the
+    cacheable prefix) and never written into the persisted history."""
+    captured = []
+    response = SimpleNamespace(content="Hello!", tool_calls=[])
+    monkeypatch.setattr(
+        agent,
+        "call_llm",
+        lambda messages, client, tools: captured.append(messages) or response,
+    )
+    messages = [
+        {"role": "system", "content": agent.SYSTEM_PROMPT},
+        {"role": "user", "content": "Hi"},
+    ]
+
+    agent.run_turn(messages, client=object(), session_id="test-session")
+
+    date_message = captured[0][-1]
+    assert date_message["role"] == "system"
+    content = date_message["content"]
+    assert re.fullmatch(
+        r"Today is [A-Z][a-z]+, \d{2} [A-Z][a-z]+ \d{4} \(timezone: [^)]+\)\.",
+        content,
+    )
+
+    now = datetime.datetime.now().astimezone()
+    recent = {
+        now.strftime("%A, %d %B %Y"),
+        (now - datetime.timedelta(days=1)).strftime("%A, %d %B %Y"),
+    }
+    assert any(day in content for day in recent)
+
+    # Per-request only: it must not leak into the working history/checkpoint.
+    assert all(message.get("content") != content for message in messages)
 
 
 def test_format_arxiv_results_shortens_abstracts_and_keeps_links():

@@ -5,6 +5,7 @@ import sys
 import time
 import uuid
 from typing import TypedDict
+import datetime
 
 from langgraph.graph import END, START, StateGraph
 
@@ -136,6 +137,7 @@ def build_graph(client, on_phase=None):
             emit("planning")
             request_messages.append(plan_message(current_plan))
 
+        request_messages.append(context_date_message())
         started = time.perf_counter()
         response = call_llm(request_messages, client, TOOL_SCHEMAS)
         model_latency = time.perf_counter() - started
@@ -169,6 +171,13 @@ def build_graph(client, on_phase=None):
             "model_calls": state["model_calls"] + 1,
             "pending": requested_tools,
             "conversation_summary": summary,
+        }
+
+    def context_date_message(now=None) -> dict:
+        moment = now or datetime.now().astimezone()
+        return{
+            "role": "system",
+            "content": f"Today is {moment.strftime('%A, %d %B %Y')} (timezone: {moment.tzname()}).",
         }
 
     def run_tools(state: AgentState) -> dict:
