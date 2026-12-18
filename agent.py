@@ -174,7 +174,7 @@ def build_graph(client, on_phase=None):
         }
 
     def context_date_message(now=None) -> dict:
-        moment = now or datetime.now().astimezone()
+        moment = now or datetime.datetime.now().astimezone()
         return{
             "role": "system",
             "content": f"Today is {moment.strftime('%A, %d %B %Y')} (timezone: {moment.tzname()}).",
