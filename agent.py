@@ -297,6 +297,41 @@ def build_graph(client, on_phase=None):
     return compile_with_checkpointer(graph)
 
 
+def _error_answer(error: Exception) -> str:
+    """Concrete, user-visible text for a failed turn (also stored in history)."""
+    detail = str(error).strip()
+    if len(detail) > 500:
+        detail = detail[:500] + "…"
+    label = f"{type(error).__name__}: {detail}" if detail else type(error).__name__
+    return f"Request failed: {label}. No answer was produced for this turn."
+
+
+def _repair_failed_turn(history: list[dict], error: Exception) -> list[dict]:
+    """Make a half-finished turn a valid conversation again.
+
+    A failed turn can leave the checkpoint ending on an assistant message whose
+    tool calls never ran. Every tool call must be followed by its tool result,
+    so synthesize one for each dangling call, then close the turn with a
+    concrete assistant error message.
+    """
+    repaired = [dict(message) for message in history]
+    if repaired and repaired[-1].get("role") == "assistant":
+        answered = {m.get("tool_call_id") for m in repaired if m.get("role") == "tool"}
+        for call in repaired[-1].get("tool_calls") or []:
+            call_id = call.get("id")
+            if call_id and call_id not in answered:
+                repaired.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "name": (call.get("function") or {}).get("name", ""),
+                        "content": "Tool call did not run: the request failed before execution.",
+                    }
+                )
+    repaired.append({"role": "assistant", "content": _error_answer(error)})
+    return repaired
+
+
 def run_turn(
     messages: list[dict],
     client,
@@ -350,7 +385,19 @@ def run_turn(
         )
     except Exception as error:
         recorder.log_error(f"{type(error).__name__}: {error}")
-        recorder.end_turn(turn_id, "", turn_metadata({}, get_settings().model))
+        # Repair the half-turn in BOTH places: the in-memory list keeps this
+        # process valid, the checkpoint keeps a later resume valid.
+        loaded = load_thread_state(session_id) or {}
+        history = loaded.get("messages") or list(messages)
+        repaired = _repair_failed_turn(history, error)
+        messages[:] = repaired
+        try:
+            app.update_state(config, {"messages": repaired})
+        except Exception as repair_error:
+            recorder.log_error(
+                f"checkpoint repair failed: {type(repair_error).__name__}: {repair_error}"
+            )
+        recorder.end_turn(turn_id, _error_answer(error), turn_metadata({}, get_settings().model))
         raise
     finally:
         current_turn.reset(token)

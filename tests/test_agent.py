@@ -2,6 +2,8 @@ import datetime
 import re
 from types import SimpleNamespace
 
+import pytest
+
 import agent
 from tools import todo_tool
 
@@ -60,7 +62,8 @@ def test_run_turn_dispatches_tool_then_sends_result_back(monkeypatch):
     assert messages[-2]["role"] == "tool"
     assert messages[-2]["content"] == "Plan saved: 1 tasks, 1 remaining."
     assert requests[0][1] == agent.TOOL_SCHEMAS
-    assert "Current plan (authoritative)" in requests[1][0][-1]["content"]
+    plan_message = next(m for m in requests[1][0] if "Current plan (authoritative)" in str(m.get("content")))
+    assert plan_message["role"] == "system"
 
 
 def test_run_turn_enforces_arxiv_limit_for_parallel_tool_calls(monkeypatch):
@@ -189,6 +192,68 @@ def test_date_context_is_sent_per_request_but_not_persisted(monkeypatch):
 
     # Per-request only: it must not leak into the working history/checkpoint.
     assert all(message.get("content") != content for message in messages)
+
+
+def test_failed_turn_closes_history_and_repairs_checkpoint(monkeypatch):
+    """A provider failure must not leave an unanswered user message in memory
+    or a half-turn in the checkpoint: the turn is closed with a concrete
+    assistant error message in both."""
+    def boom(*_args):
+        raise RuntimeError("provider exploded")
+
+    monkeypatch.setattr(agent, "call_llm", boom)
+    messages = [
+        {"role": "system", "content": agent.SYSTEM_PROMPT},
+        {"role": "user", "content": "Hi"},
+    ]
+
+    with pytest.raises(RuntimeError):
+        agent.run_turn(messages, client=object(), session_id="test-session")
+
+    assert messages[-1]["role"] == "assistant"
+    assert messages[-1]["content"].startswith("Request failed: RuntimeError: provider exploded")
+    assert messages[-2]["role"] == "user"
+
+    from persistence.checkpoint import load_thread_state
+
+    saved = load_thread_state("test-session")
+    assert saved is not None
+    assert saved["messages"][-1]["content"] == messages[-1]["content"]
+
+
+def test_failed_tool_step_answers_dangling_tool_calls(monkeypatch):
+    """If a step fails after the model requested tools but before they ran,
+    every dangling tool call gets a tool result and the turn is closed."""
+    monkeypatch.setattr(agent, "DEBUG_TOKEN_USAGE", False)
+    response = SimpleNamespace(
+        content=None,
+        tool_calls=[_tool_call("arxiv_search", '{"query":"x"}')],
+        model_dump=lambda exclude_none=True: {
+            "role": "assistant",
+            "tool_calls": [
+                {"id": "call-1", "type": "function",
+                 "function": {"name": "arxiv_search", "arguments": "{\"query\": \"x\"}"}}
+            ],
+        },
+    )
+    monkeypatch.setattr(agent, "call_llm", lambda *_args: response)
+
+    def explode(*_args, **_kwargs):
+        raise RuntimeError("policy crashed")
+
+    monkeypatch.setattr(agent, "check_tool_call", explode)
+    messages = [
+        {"role": "system", "content": agent.SYSTEM_PROMPT},
+        {"role": "user", "content": "find papers"},
+    ]
+
+    with pytest.raises(RuntimeError):
+        agent.run_turn(messages, client=object(), session_id="test-session")
+
+    tool_messages = [m for m in messages if m.get("role") == "tool"]
+    assert [m["tool_call_id"] for m in tool_messages] == ["call-1"]
+    assert messages[-1]["role"] == "assistant"
+    assert messages[-1]["content"].startswith("Request failed: RuntimeError: policy crashed")
 
 
 def test_format_arxiv_results_shortens_abstracts_and_keeps_links():

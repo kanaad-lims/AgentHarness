@@ -39,3 +39,23 @@ def test_citation_metric_fails_without_url():
 def test_recovery_metric_fails_on_errors_or_empty_answer():
     assert grade_turn(_turn(errors=["boom"]))["recovered_or_declared"][0] is False
     assert grade_turn(_turn(answer="  "))["recovered_or_declared"][0] is False
+
+
+def test_unknown_tool_metric_flags_unregistered_tool():
+    grades = grade_turn(
+        _turn(tool_trace=[{"name": "made_up_tool", "arguments": {"query": "x"},
+                           "verdict": "failed", "result_chars": 30, "latency_s": 0.1}])
+    )
+
+    assert grades["no_unknown_tools"][0] is False
+    assert "made_up_tool" in grades["no_unknown_tools"][1]
+
+
+def test_unknown_tool_metric_ignores_phrase_in_arguments():
+    """The words 'unknown tool' in arguments must not be mistaken for a call."""
+    grades = grade_turn(
+        _turn(tool_trace=[{"name": "arxiv_search", "arguments": {"query": "unknown tool"},
+                           "verdict": "executed", "result_chars": 100, "latency_s": 0.5}])
+    )
+
+    assert grades["no_unknown_tools"][0] is True

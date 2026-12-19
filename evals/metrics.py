@@ -16,10 +16,13 @@ def within_budgets(turn: dict, *, max_tokens_in: int = 7000) -> tuple[bool, str]
 
 
 def no_unknown_tools(turn: dict) -> tuple[bool, str]:
-    """Every executed tool resolves (unknown tools surface as Error results)."""
+    """Every requested tool name resolves to a registered tool."""
+    from tools.registry import TOOL_NAMES
+
     for trace in turn.get("tool_trace", []):
-        if trace.get("verdict") == "failed" and "unknown tool" in str(trace.get("arguments", "")):
-            return False, f"unknown tool: {trace.get('name')}"
+        name = trace.get("name", "")
+        if name not in TOOL_NAMES:
+            return False, f"unknown tool: {name}"
     return True, "ok"
 
 
