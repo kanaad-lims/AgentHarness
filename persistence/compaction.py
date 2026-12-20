@@ -1,9 +1,12 @@
 """Conversation compaction: token estimation, turn detection, summarization."""
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from typing import Any
 
+from config import SUMMARIZER_MODEL, SUMMARY_MAX_CHARS
 from llm import create_client, call_llm
 
 # ─── Configuration ──────────────────────────────────────────────────────
@@ -87,10 +90,18 @@ def should_compact(messages: list[dict]) -> bool:
 
 
 # ─── Summarization ──────────────────────────────────────────────────────
-SUMMARIZATION_PROMPT = """Summarize the following conversation turns into a concise summary.
-Preserve key facts, decisions, and context that would be useful for continuing the conversation.
-Do not include verbose details, tool outputs, or internal reasoning.
-Focus on: what was asked, what was found/decided, and any outstanding items.
+SUMMARIZATION_PROMPT = """You compress older conversation turns so an agent can continue without them.
+
+Preserve, exactly as written:
+- decisions and conclusions (what was chosen and why)
+- findings from tools, each with its source URL
+- file paths, function or variable names, commands, error messages
+- open questions and unfinished work
+
+Drop: pleasantries, repeated tool output, internal reasoning, formatting noise.
+Never invent facts that are not in the turns. If a URL or identifier appeared, keep it character for character.
+
+Write at most 250 words as terse bullet points.
 
 Turns to summarize:
 {turns_json}
@@ -105,7 +116,9 @@ def build_turns_json(turns: list[list[dict]]) -> str:
         turn_summary = []
         for msg in turn:
             role = msg.get("role", "")
-            content = msg.get("content", "")
+            content = msg.get("content") or ""
+            if not isinstance(content, str):
+                content = json.dumps(content, ensure_ascii=False, default=str)
             if role == "user":
                 turn_summary.append(f"User: {content[:500]}")
             elif role == "assistant":
@@ -131,7 +144,13 @@ async def summarize_turns(turns: list[list[dict]]) -> str:
 
     client = create_client()
     messages = [{"role": "user", "content": prompt}]
-    response = await call_llm(messages, client, tools=None, tool_choice="none")
+    response = await call_llm(
+        messages,
+        client,
+        tools=None,
+        tool_choice="none",
+        model=SUMMARIZER_MODEL or None,
+    )
     return (response.content or "").strip()
 
 
@@ -183,11 +202,54 @@ async def compact_state_messages(messages: list[dict], conversation_summary: str
 
 
 # ─── Sync wrapper for use in non-async contexts ─────────────────────────
-def compact_state_messages_sync(messages: list[dict], conversation_summary: str = "") -> tuple[list[dict], str]:
-    """Synchronous version using a simple heuristic summary (no LLM call).
+def _run_async(coro):
+    """Run a coroutine from sync code, even if a loop is running in this thread."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
 
-    Use this when you can't await (e.g., inside the graph node).
-    For production, replace with the async version called separately.
+    # A loop is already running here: run the coroutine in a fresh one.
+    outcome = {}
+
+    def runner():
+        try:
+            outcome["value"] = asyncio.run(coro)
+        except BaseException as error:
+            outcome["error"] = error
+
+    thread = threading.Thread(target=runner, daemon=True)
+    thread.start()
+    thread.join()
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
+
+
+def _heuristic_summary(turns: list[list[dict]]) -> str:
+    """Cheap fallback when the LLM summarizer is unavailable."""
+    topics = []
+    for turn in turns:
+        for msg in turn:
+            if msg.get("role") == "user":
+                topics.append(msg.get("content", "")[:100])
+                break
+    return f"Previous topics: {'; '.join(topics)}" if topics else ""
+
+
+def compact_state_messages_sync(
+    messages: list[dict],
+    conversation_summary: str = "",
+    stats: dict | None = None,
+) -> tuple[list[dict], str]:
+    """Synchronous compaction for the graph node.
+
+    Summarizes old turns with the LLM (sync bridge around the async
+    summarizer) and falls back to a heuristic summary if that fails, so
+    compaction never leaves the window unshrunk because of a provider error.
+
+    `stats` (optional out-param) is filled with how it ran:
+    {"source": "llm" | "heuristic", "turns": int, "error": str | None}.
 
     Preserves system prompt at index 0 for prefix caching.
     """
@@ -197,27 +259,35 @@ def compact_state_messages_sync(messages: list[dict], conversation_summary: str 
 
     turns = split_into_turns(other_messages)
     if len(turns) <= MIN_RECENT_TURNS:
+        if stats is not None:
+            stats.update({"source": "none", "turns": len(turns), "error": None})
         return messages, conversation_summary
 
     recent_turns = turns[-MIN_RECENT_TURNS:]
     old_turns = turns[:-MIN_RECENT_TURNS]
 
-    # Heuristic summary without LLM
-    summary_parts = []
-    if conversation_summary:
-        summary_parts.append(conversation_summary)
-
+    # LLM summary first; the heuristic keeps the turn alive if it fails.
+    new_summary_part = ""
+    source = "heuristic"
+    error_text = None
     if old_turns:
-        topics = []
-        for turn in old_turns:
-            for msg in turn:
-                if msg.get("role") == "user":
-                    topics.append(msg.get("content", "")[:100])
-                    break
-        if topics:
-            summary_parts.append(f"Previous topics: {'; '.join(topics)}")
+        try:
+            new_summary_part = _run_async(summarize_turns(old_turns))
+            if new_summary_part:
+                source = "llm"
+        except Exception as error:
+            error_text = f"{type(error).__name__}: {error}"
+        if not new_summary_part:
+            new_summary_part = _heuristic_summary(old_turns)
+    if stats is not None:
+        stats.update({"source": source, "turns": len(old_turns), "error": error_text})
 
-    updated_summary = "\n\n---\n\n".join(summary_parts) if summary_parts else ""
+    if conversation_summary and new_summary_part:
+        updated_summary = f"{conversation_summary}\n\n---\n\n{new_summary_part}"
+    else:
+        updated_summary = conversation_summary or new_summary_part
+    if len(updated_summary) > SUMMARY_MAX_CHARS:
+        updated_summary = "…" + updated_summary[-SUMMARY_MAX_CHARS:]
 
     # Rebuild with system prompt FIRST (prefix cache), then summary, then recent turns
     new_messages = []

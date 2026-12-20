@@ -26,6 +26,12 @@ _COMPLETION_TOKENS = os.getenv("MAX_COMPLETION_TOKENS")
 MAX_COMPLETION_TOKENS = int(_COMPLETION_TOKENS) if _COMPLETION_TOKENS else None
 DEBUG_TOKEN_USAGE = True
 
+# --- Summarizer (compaction) ---
+# Empty = use the main model. Point at a fast small model to cut the latency
+# compaction adds to the turn; the prompt still demands artifact preservation.
+SUMMARIZER_MODEL = os.getenv("SUMMARIZER_MODEL", "")
+SUMMARY_MAX_CHARS = int(os.getenv("SUMMARY_MAX_CHARS", "4000"))
+
 # --- Loop caps (per user turn) ---
 MAX_MODEL_CALLS_PER_TURN = 8
 MAX_ARXIV_CALLS_PER_TURN = 3

@@ -162,9 +162,15 @@ def test_compaction_helpers():
     assert should_compact(large_messages)
 
 
-def test_compaction_sync():
-    """Test synchronous compaction (heuristic summary)."""
+def test_compaction_sync(monkeypatch):
+    """Synchronous compaction uses the LLM summary when it succeeds."""
+    from persistence import compaction
     from persistence.compaction import compact_state_messages_sync
+
+    async def fake_summarize(turns):
+        return "LLM summary of old turns"
+
+    monkeypatch.setattr(compaction, "summarize_turns", fake_summarize)
 
     # Build messages with many turns
     messages = []
@@ -173,16 +179,54 @@ def test_compaction_sync():
         messages.append({"role": "assistant", "content": f"Answer {i}"})
 
     summary = "Previous summary"
-    new_messages, new_summary = compact_state_messages_sync(messages, summary)
+    stats: dict = {}
+    new_messages, new_summary = compact_state_messages_sync(messages, summary, stats=stats)
 
-    # Should keep summary + recent turns
+    # Should keep summary + the LLM summary of old turns
     assert "Previous summary" in new_summary
-    assert "Question" in new_summary  # heuristic includes topics
+    assert "LLM summary of old turns" in new_summary
+    assert stats["source"] == "llm"
+    assert stats["error"] is None
+    assert stats["turns"] == 8
     # Should have system message with summary + 2 recent turns (4 messages)
     assert new_messages[0]["role"] == "system"
     assert "Conversation summary" in new_messages[0]["content"]
     # Last 4 messages should be the last 2 turns
     assert len(new_messages) == 5  # 1 system + 4 messages (2 turns)
+
+
+def test_compaction_sync_falls_back_to_heuristic(monkeypatch):
+    """A failing summarizer must degrade to the heuristic, never abort."""
+    from persistence import compaction
+    from persistence.compaction import compact_state_messages_sync
+
+    async def broken_summarize(turns):
+        raise RuntimeError("summarizer down")
+
+    monkeypatch.setattr(compaction, "summarize_turns", broken_summarize)
+
+    messages = []
+    for i in range(10):
+        messages.append({"role": "user", "content": f"Question {i}"})
+        messages.append({"role": "assistant", "content": f"Answer {i}"})
+
+    stats: dict = {}
+    new_messages, new_summary = compact_state_messages_sync(messages, "", stats=stats)
+
+    assert "Previous topics" in new_summary
+    assert "Question" in new_summary
+    assert stats["source"] == "heuristic"
+    assert "summarizer down" in stats["error"]
+    assert len(new_messages) == 5
+
+
+def test_run_async_bridge_from_sync_code():
+    from persistence.compaction import _run_async
+
+    async def coro():
+        return 42
+
+    assert _run_async(coro()) == 42
 
 
 def test_full_turn_archive():
@@ -227,16 +271,27 @@ def test_cumulative_summary_survives_subsequent_compactions(monkeypatch):
     import types
 
     import agent
+    from persistence import compaction
 
     answers = iter(
         [types.SimpleNamespace(content=f"Answer {i}", tool_calls=[]) for i in range(1, 5)]
     )
     monkeypatch.setattr(agent, "call_llm", lambda *_a, **_k: next(answers))
 
+    async def fake_summarize(turns):
+        # Preserve the user-message prefixes the markers live in.
+        return " ".join(
+            (m.get("content") or "")[:100]
+            for turn in turns
+            for m in turn
+            if m.get("role") == "user"
+        )
+
+    monkeypatch.setattr(compaction, "summarize_turns", fake_summarize)
+
     def huge_user(marker: str) -> str:
-        # ~35k chars trips TOKEN_BUDGET=8000 on its own; the marker must sit
-        # inside the first 100 chars because the heuristic summary takes
-        # that prefix of each user turn.
+        # ~35k chars trips TOKEN_BUDGET=8000 on its own; the marker sits in
+        # the first 100 chars so the summary keeps it.
         return marker + " " + "x" * 35000
 
     messages = [{"role": "system", "content": agent.SYSTEM_PROMPT}]

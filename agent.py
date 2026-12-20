@@ -51,6 +51,7 @@ from persistence import (
     make_config,
     should_compact,
     compact_state_messages_sync,
+    estimate_messages_tokens,
     add_message,
     create_session as create_db_session,
     get_session,
@@ -128,7 +129,21 @@ def build_graph(client, on_phase=None):
         messages = state["messages"]
         summary = state.get("conversation_summary", "")
         if should_compact(messages):
-            messages, summary = compact_state_messages_sync(messages, summary)
+            emit("compacting")
+            before_tokens = estimate_messages_tokens(messages)
+            stats: dict = {}
+            messages, summary = compact_state_messages_sync(messages, summary, stats=stats)
+            turn = current_turn.get()
+            if turn is not None:
+                recorder, _turn_id = turn
+                recorder.log_compaction(
+                    source=stats.get("source", "unknown"),
+                    turns=stats.get("turns", 0),
+                    before_tokens=before_tokens,
+                    after_tokens=estimate_messages_tokens(messages),
+                    summary_chars=len(summary),
+                    error=stats.get("error"),
+                )
 
         current_plan = get_todos()
         emit("thinking")

@@ -136,6 +136,35 @@ def test_list_models_returns_sorted_ids():
     assert llm.list_models(client) == ["a-model", "m-model", "z-model"]
 
 
+def test_call_llm_model_override_and_no_tools(monkeypatch):
+    """The summarizer path may name its own model, and tools=None must not be
+    sent as a null field (some providers reject it)."""
+    captured = {}
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=[]))],
+                usage=None,
+            )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
+    monkeypatch.setattr(llm, "DEBUG_TOKEN_USAGE", False)
+
+    llm.call_llm(
+        [{"role": "user", "content": "summarize"}],
+        client,
+        tools=None,
+        tool_choice="none",
+        model="small-model",
+    )
+
+    assert captured["model"] == "small-model"
+    assert "tools" not in captured
+    assert "tool_choice" not in captured
+
+
 def test_create_client_uses_groq_sdk(monkeypatch):
     monkeypatch.setattr(runtime.get_settings(), "provider", "groq")
     created = object()

@@ -86,17 +86,20 @@ def _sanitize_messages(messages):
     return sanitized
 
 
-def call_llm(messages, client, tools, tool_choice="auto"):
+def call_llm(messages, client, tools, tool_choice="auto", model=None):
     """Send one chat-completion request and return its assistant message.
 
-    Conversation state, tool dispatch, and follow-up calls belong to agent.py.
+    `model` overrides the runtime-selected model for this call only (used by
+    the compaction summarizer). Conversation state, tool dispatch, and
+    follow-up calls belong to agent.py.
     """
     settings = get_settings()
+    selected_model = model or settings.model
     if DEBUG_TOKEN_USAGE:
         serialized_messages = json.dumps(messages, ensure_ascii=False, default=str)
         serialized_tools = json.dumps(tools, ensure_ascii=False, default=str)
         print(
-            f"[token-debug] {settings.provider}/{settings.model} request: "
+            f"[token-debug] {settings.provider}/{selected_model} request: "
             f"{len(messages)} messages, "
             f"{len(serialized_messages):,} message chars "
             f"(~{(len(serialized_messages) + 3) // 4:,} tokens), "
@@ -107,11 +110,12 @@ def call_llm(messages, client, tools, tool_choice="auto"):
     started = time.perf_counter()
     try:
         request_kwargs = {
-            "model": settings.model,
+            "model": selected_model,
             "messages": _sanitize_messages(messages),
-            "tools": tools,
-            "tool_choice": tool_choice,
         }
+        if tools is not None:
+            request_kwargs["tools"] = tools
+            request_kwargs["tool_choice"] = tool_choice
         if MAX_COMPLETION_TOKENS is not None:
             request_kwargs["max_completion_tokens"] = MAX_COMPLETION_TOKENS
         response = client.chat.completions.create(**request_kwargs)

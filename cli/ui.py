@@ -175,6 +175,7 @@ PHASE_LABELS = {
     "thinking": "thinking...",
     "planning": "planning...",
     "selecting": "selecting tool...",
+    "compacting": "compacting context...",
     "accepted": "Completed",
 }
 
@@ -186,6 +187,8 @@ def show_phase(console: Console, phase: str) -> None:
         console.print(f"[bold green]✓ {label}[/]")
     elif phase == "thinking":
         console.print(f"[{ACCENT}]◆ {label}[/]")
+    elif phase == "compacting":
+        console.print(f"[bold yellow]⟳ {label}[/]")
     else:
         console.print(f"[{DIM}]  → {label}[/]")
 

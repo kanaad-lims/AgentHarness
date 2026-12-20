@@ -75,6 +75,7 @@ class TurnRecorder:
             "answer": "",
             "model_calls": [],
             "tool_trace": [],
+            "compactions": [],
             "limits_hit": [],
             "denials": 0,
             "errors": [],
@@ -172,6 +173,30 @@ class TurnRecorder:
         )
         self._safe(client.update_run, run_id=run_id, end_time=end)
         return run_id
+
+    def log_compaction(
+        self,
+        *,
+        source: str,
+        before_tokens: int,
+        after_tokens: int,
+        summary_chars: int,
+        turns: int = 0,
+        error: str | None = None,
+    ) -> None:
+        """Record one compaction: which path ran and how much it shrank."""
+        if self._buffer is None:
+            return
+        self._buffer["compactions"].append(
+            {
+                "source": source,
+                "turns": turns,
+                "before_tokens": before_tokens,
+                "after_tokens": after_tokens,
+                "summary_chars": summary_chars,
+                "error": error,
+            }
+        )
 
     def log_error(self, message: str) -> None:
         if self._buffer is not None:

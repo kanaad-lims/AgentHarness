@@ -35,6 +35,31 @@ def test_recorder_never_raises(monkeypatch):
     assert recorder.start_turn("hi", "model") is None
 
 
+def test_recorder_logs_compaction(monkeypatch, tmp_path):
+    import json
+
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+    monkeypatch.setattr("observability.recorder.RUNS_DIR", tmp_path)
+    recorder = TurnRecorder()
+    recorder.start_turn("hi", "model")
+    recorder.log_compaction(
+        source="llm", before_tokens=1000, after_tokens=200, summary_chars=150, turns=3
+    )
+    recorder.end_turn(None, "answer", {})
+
+    envelope = json.loads((tmp_path / "turns.jsonl").read_text(encoding="utf-8").strip())
+    assert envelope["compactions"] == [
+        {
+            "source": "llm",
+            "turns": 3,
+            "before_tokens": 1000,
+            "after_tokens": 200,
+            "summary_chars": 150,
+            "error": None,
+        }
+    ]
+
+
 def test_verdict_mapping():
     assert verdict_for_blocked("something else") == "blocked"
     assert tool_verdict("bash", "Command was not run; nope", False) == "denied"
